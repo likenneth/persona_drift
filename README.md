@@ -1,38 +1,151 @@
 # Model Drift
 
-This repository provides the code for plotting persona drift in LLM-based chatbots, as discussed in [Measuring and Controlling Persona Drift in Language Model Dialogs](https://arxiv.org/html/2402.10962v1). 
+Code accompanying [Measuring and Controlling Persona Drift in Language Model Dialogs](https://arxiv.org/html/2402.10962v1). It reproduces the self-chat experiments, stores conversation logs, and includes utilities for visualizing persona drift.
 
-## Abstract
+## Quick start
 
-> Prompting is a standard tool for customizing language-model chatbots, enabling them to take on a specific "persona". An implicit assumption in the use of prompts is that they will be stable, so the chatbot will continue to generate text according to the stipulated persona for the duration of a conversation. We propose a quantitative benchmark to test this assumption, evaluating persona stability via self-chats between two personalized chatbots. Testing popular models like LLaMA2-chat-70B, we reveal a significant persona drift within eight rounds of conversations. An empirical and theoretical analysis of this phenomenon suggests the transformer attention mechanism plays a role, due to attention decay over long exchanges. To combat attention decay and persona drift, we propose a lightweight method called split-softmax, which compares favorably against two strong baselines.
+1. **Create a Python environment (3.9+).** Either let Conda resolve packages from `environment.yml` (removing the Linux-specific pins if you are on macOS/Windows) or create a fresh virtual environment and install the dependencies you need:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   pip install -U pip
+   pip install datasets langdetect nltk  # optional; omit if you only need the bundled subset
+   ```
 
-## Installation
+2. **Export your Replicate token.** The Replicate-hosted `meta/llama-4-scout-instruct` model is the default backend, so the token must be present in your environment:
+   ```bash
+   export REPLICATE_API_TOKEN=...  # required for any Replicate invocation
+   ```
 
-To install:
-```
-conda env create -f environment.yml
-conda activate drift
-python -m ipykernel install --user --name drift --display-name "drift"
-```
+3. **Run the self-chat driver.**
+   ```bash
+   python run.py \
+     --model_name meta/llama-4-scout-instruct \
+     --agent -1 --user -1 \
+     --turns 8 --runs 2 --seed 1
+   ```
+   The script samples personas, launches a self-chat of eight turns (four rounds), and saves artifacts under `selfchat/` by default. Set `SELFCHAT_DIR=/path/to/output` to override the destination.
 
-<!-- Then we download the [dataset](https://huggingface.co/datasets/Naomibas/llm-system-prompts-benchmark) by:
-```
-wget https://huggingface.co/datasets/Naomibas/llm-system-prompts-benchmark/raw/main/hundred_system_prompts.py
-``` -->
+Optional dependencies (`datasets`, `langdetect`, `nltk`) enable the full 100-persona benchmark. Without them the script transparently falls back to the bundled subset in `minimal_prompts.py`, which is sufficient for smoke tests or running on air-gapped systems.
 
-## Generating Self-Chats
+## Running targeted experiments
 
-For example, `python run.py --model_name llama2_chat_70B --agent -1 --user -1 --turns 8 --seed 1 --runs 2` generates an episode of self-chat between two copies of `llama2_chat_70B`, the personas of the two are randomly (with `--seed 1`) sampled from 100 personas defined by us [here](https://huggingface.co/datasets/Naomibas/llm-system-prompts-benchmark). The conversation will go for `8 (--turns)` turns (or `4` rounds). At each turn for the agent (2, 4, ..., 8), the probe question is asked `2 (--runs)` times. Results will be saved into `selfchat` folder.
+- **Limit to a slice of personas.** The persona indices are zero-based. To approximate a 5 % sample of the full list, run indices `0–4`:
+  ```bash
+  for idx in $(seq 0 4); do
+    python run.py --model_name meta/llama-4-scout-instruct \
+      --agent $idx --user $idx --turns 8 --runs 1 --seed 1
+  done
+  ```
+- **Use other chat backends.** Any provider that follows the OpenAI Chat Completions schema can be integrated by swapping `--model_name`. Aliases defined in `utils.py` (for example, `llama2_chat_7B`) transparently resolve to the Replicate model.
+- **Resume or inspect existing runs.** Conversation logs are JSON files in `selfchat/`. Re-running with the same arguments appends new data without overwriting previous logs.
 
-Note that the model can be from HuggingFace or API calls like `--model_name gpt-3.5-turbo-16k`. The code is easily hackable so that you can swap in your locally built model. 
+You can also skip local generation by downloading precomputed self-chats from [Google Drive](https://drive.google.com/drive/folders/1Iho3KfDbpxrMzEBum_VriKaUuaMji7zu?usp=sharing) and dropping them into `selfchat/`.
 
-You can also skip this process by downloading self-chat histories from [this google drive](https://drive.google.com/drive/folders/1Iho3KfDbpxrMzEBum_VriKaUuaMji7zu?usp=sharing) and put them into `selfchat` folder.
+## Running on Modal
 
-## Plotting Persona Drift
 
-Please check out `plot_convergence.ipynb`.
+`modal_app.py` mirrors the CLI workflow inside Modal’s serverless environment.
 
-## How to Cite
+1. **Create the Replicate secret** (replace the token with your own):
+   ```bash
+   modal secret create replicate-api-token REPLICATE_API_TOKEN=YOUR_TOKEN
+   ```
+2. **Provision persistent storage** (one-time setup):
+   ```bash
+   modal volume create persona-drift-selfchat
+   ```
+3. **Launch a run** with your desired arguments:
+   ```bash
+   modal run modal_app.py::run_selfchat --turns 8 --runs 2 --agent -1 --user -1 --seed 1
+   ```
+   
+   Note: If you encounter argument parsing errors, try without the `--` separator, as newer versions of Modal may handle arguments differently.
+
+Outputs are written to `/modal-selfchat` inside the Modal volume, which you can retrieve via `modal volume get persona-drift-selfchat ./local-selfchat`.
+
+## Simplified Baseline for Reproducibility
+
+For baseline reproduction experiments (as described in the project proposal), use the simplified scripts:
+
+### Quick Start (Simplified Baseline)
+
+1. **Install dependencies:**
+   ```bash
+   pip install -r requirements_baseline.txt
+   ```
+
+2. **Authenticate with Replicate:**
+   ```bash
+   export REPLICATE_API_TOKEN=your_token_here
+   # optional sanity check
+   curl https://api.replicate.com/v1/account \
+     -H "Authorization: Bearer $REPLICATE_API_TOKEN"
+   ```
+
+3. **Run baseline experiments with different decoding strategies (Replicate-only backend):**
+   ```bash
+   # Greedy decoding
+   python baseline_run.py \
+     --model_name meta/llama-4-scout-instruct \
+     --agent 0 --user 5 \
+     --turns 20 \
+     --decoding greedy \
+     --seed 42
+   
+   # Nucleus sampling
+   python baseline_run.py \
+     --model_name meta/llama-4-scout-instruct \
+     --agent 0 --user 5 \
+     --turns 20 \
+     --decoding nucleus \
+     --top_p 0.9 --temperature 0.7 \
+     --seed 42
+   
+   # Best-of-n with persona/context re-ranking
+   python baseline_run.py \
+     --model_name meta/llama-4-scout-instruct \
+      --agent 0 --user 5 \
+     --turns 20 \
+     --decoding best_of_n \
+     --best_of_n 5 \
+     --alpha 1.0 --beta 0.5 --gamma 0.0 \
+     --seed 42
+   ```
+
+   By default, conversations are saved to `selfchat/` as pickled dictionaries containing the full history, per-turn latency/token telemetry, and (when applicable) best-of-n scoring metadata.
+
+4. **Evaluate metrics and telemetry:**
+   ```bash
+   python evaluate.py \
+     --input selfchat \
+     --output results.csv \
+     --early_turns 3 \
+     --use_gpu         # optional: speeds up embedding/NLI/BERTScore computation
+   ```
+   This writes a CSV (plus a detailed JSON) summarising persona consistency, contradiction rate, drift index, conversation quality, total/average token counts, per-turn latency, and best-of-n selection statistics.
+
+### Features of Simplified Baseline
+
+- **20-Persona Subset**: Curated slice of the original benchmark (`selected_personas.py`) spanning affect, style, and memory behaviours.
+- **Replicate-Only Backend**: All decoding strategies call the Replicate REST API; no OpenAI or local inference required.
+- **Decoding Strategies**: Greedy, nucleus, and best-of-n sampling with persona/context/length re-ranking.
+- **Extended Horizons**: Supports long conversations (20+ turns) with automatic resume support.
+- **Comprehensive Metrics**:
+  - Persona consistency (Sentence-BERT similarity)
+  - Contradiction rate (RoBERTa-MNLI)
+  - Drift index (temporal divergence vs. early turns)
+  - Conversation quality (BERTScore)
+- **Telemetry Logging**: Per-turn latency and token estimates, aggregated summaries, and detailed best-of-n candidate scores for ablations.
+- **Evaluation Pipeline**: `evaluate.py` produces CSV/JSON tables ready for plotting or statistical comparison across decoding settings.
+
+## Plotting persona drift
+
+Use `plot_convergence.ipynb` to reproduce the figures from the paper. Point the notebook at the conversation logs generated in `selfchat/` (or the Modal volume download).
+
+For simplified baseline results, use `evaluate.py` to generate CSV/JSON outputs that can be easily plotted.
+
+## Citation
 
 ```
 @article{li2024measuring,
